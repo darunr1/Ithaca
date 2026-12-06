@@ -33,7 +33,7 @@ function createDatabase() {
         if (!item && options.upsert) {
           item = structuredClone(changes.$setOnInsert || filter);
           items.push(item);
-        } else if (!item) return { modifiedCount: 0 };
+        } else if (!item) return { matchedCount: 0, modifiedCount: 0 };
         if (Array.isArray(changes)) {
           const field = changes[0].$set;
           const all = item.officerIds || [];
@@ -59,7 +59,7 @@ function createDatabase() {
             item[key] ??= []; item[key].push(value);
           }
         }
-        return { modifiedCount: 1 };
+        return { matchedCount: 1, modifiedCount: 1 };
       }
     };
   };
@@ -138,6 +138,21 @@ test('real clubs, invitations, roster metrics and two-party officer succession',
   assert.equal((await call('outsider', `/organizations/invitations/${inviteId}/respond`, { action:'accept' })).status, 404);
   assert.equal((await call('bob', `/organizations/invitations/${inviteId}/respond`, { action:'accept' })).status, 200);
   assert.equal((await call('bob', '/clubs')).data.data.length, 1);
+  const settings = `/organizations/${clubId}/visibility`;
+  const closed = { recruiterDiscovery: false, courtRankings: false };
+  const partial = { recruiterDiscovery: true, courtRankings: false };
+  assert.deepEqual(created.data.data.club.visibility, closed);
+  assert.deepEqual((await call('bob', settings)).data.data, closed);
+  assert.equal((await call('bob', settings, partial, 'PUT')).status, 403);
+  const other = (await call('bob', '/organizations', { name: 'Other Society' })).data.data.club;
+  assert.equal((await call('alice', `/organizations/${other.id}/visibility`, partial, 'PUT')).status, 404);
+  assert.equal((await call('outsider', settings, partial, 'PUT')).status, 404);
+  assert.equal((await call('alice', settings, { ...partial, clubId: other.id }, 'PUT')).status, 400);
+  assert.equal((await call('alice', settings, { ...partial, courtRankings: 'true' }, 'PUT')).status, 400);
+  assert.deepEqual((await call('alice', settings, partial, 'PUT')).data.data, partial);
+  assert.deepEqual((await call('bob', `/organizations/${other.id}/visibility`)).data.data, closed);
+  delete db.collections.get('clubs').find(c => c.id === clubId).visibility;
+  assert.deepEqual((await call('alice', settings)).data.data, closed);
   const roster = await call('alice', `/organizations/${clubId}/roster-stats`);
   assert.deepEqual(roster.data.data.members.map(x => x.name).sort(), ['alice', 'bob']);
   assert.equal(roster.data.data.members.every(x => x.points === 0), true);
@@ -161,6 +176,8 @@ test('real clubs, invitations, roster metrics and two-party officer succession',
   assert.equal((await call('alice', `/organizations/${clubId}/succession/${roleId}/appoint`, { memberId:'bob' })).status, 200);
   assert.equal((await call('bob', `/organizations/${clubId}/succession`)).status, 200);
   assert.equal((await call('outsider', `/organizations/${clubId}/succession`)).status, 404);
+  assert.deepEqual((await call('bob', settings, partial, 'PUT')).data.data, partial);
+  assert.deepEqual((await call('alice', settings)).data.data, partial);
   // Forged invite IDs cannot be accepted by anyone other than the invitee.
   assert.equal((await call('alice', `/organizations/invitations/${inviteId}/respond`, { action: 'accept' })).status, 404);
   const foreign = await call('outsider', '/organizations', { name: 'Other University Club' });
