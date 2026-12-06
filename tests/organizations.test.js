@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import { createApp } from '../backend/app.js';
 import { readConfig } from '../backend/config.js';
 
+import { registerTransactionClient } from '../backend/services/transactions.js';
+
 function createDatabase() {
   const collections = new Map();
   const read = (record, path) => path.split('.').reduce((v, k) => Array.isArray(v) ? v.map(x => x?.[k]) : v?.[k], record);
   const matches = (record, filter) => Object.entries(filter).every(([key, expected]) => {
     const actual = read(record, key);
     if (expected && typeof expected === 'object' && !Array.isArray(expected)) {
+      if ('$gt' in expected) return actual > expected.$gt;
+      if ('$exists' in expected) return (actual !== undefined) === expected.$exists;
       if ('$ne' in expected) return Array.isArray(actual) ? !actual.includes(expected.$ne) : actual !== expected.$ne;
       if ('$elemMatch' in expected) return Array.isArray(actual) && actual.some(x => matches(x, expected.$elemMatch));
     }
@@ -77,10 +81,26 @@ function createDatabase() {
       authProviderUserId: member.id, ...member, role: 'member', onboarded: true
     });
   }
-  return {
+  const db = {
     collections, collection,
     async command() { return { ok: 1 }; }
   };
+  // Snapshot rollback for sequential HTTP tests. Driver retry behavior is tested separately.
+  registerTransactionClient(db, { startSession() {
+    let snapshot;
+    return {
+      startTransaction() { snapshot = structuredClone(collections); },
+      inTransaction() { return Boolean(snapshot); },
+      async commitTransaction() { snapshot = null; },
+      async abortTransaction() {
+        collections.clear();
+        for (const [key, items] of snapshot) collections.set(key, items);
+        snapshot = null;
+      },
+      async endSession() {}
+    };
+  } });
+  return db;
 }
 
 test('real clubs, invitations, roster metrics and two-party officer succession', async t => {
@@ -121,6 +141,20 @@ test('real clubs, invitations, roster metrics and two-party officer succession',
   assert.equal((await call('alice', '/clubs')).data.data.length, 1);
   assert.equal((await call('bob', `/organizations/${clubId}/roster-stats`)).status, 404);
   assert.equal((await call('alice', `/organizations/${clubId}/invitations`, { memberId: 'outsider' })).status, 404);
+  const invitePath = `/organizations/${clubId}/invitations`;
+  const issue = () => call('alice', invitePath, { memberId: 'bob' });
+  const respond = (id, action = 'accept') => call('bob', `/organizations/invitations/${id}/respond`, { action });
+  const old = (await issue()).data.data.invitation;
+  assert.equal(Date.parse(old.expiresAt) - Date.parse(old.createdAt), 7 * 86400000);
+  assert.equal((await issue()).data.data.invitation.id, old.id);
+  await db.collection('clubInvitations').updateOne({ id: old.id }, { $set: { expiresAt: '2000-01-01T00:00:00.000Z' } });
+  assert.equal((await respond(old.id)).status, 410);
+  assert.equal((await call('bob', '/organizations/invitations')).data.data.length, 0);
+  assert.equal((await call('alice', invitePath)).data.data.invitations.length, 0);
+  const declined = (await issue()).data.data.invitation;
+  assert.notEqual(declined.id, old.id);
+  assert.equal((await respond(declined.id, 'decline')).status, 200);
+  assert.equal((await respond(declined.id)).status, 404);
   const invitation = await call('alice', `/organizations/${clubId}/invitations`, { memberId: 'bob' });
   assert.equal(invitation.status, 201);
   const inviteId = invitation.data.data.invitation.id;
@@ -141,6 +175,11 @@ test('real clubs, invitations, roster metrics and two-party officer succession',
   const roster = await call('alice', `/organizations/${clubId}/roster-stats`);
   assert.deepEqual(roster.data.data.members.map(x => x.name).sort(), ['alice', 'bob']);
   assert.equal(roster.data.data.members.every(x => x.points === 0), true);
+  assert.deepEqual((await respond(inviteId)).data.data, { status: 'accepted', clubId });
+  assert.equal((await issue()).status, 409);
+  await db.collection('clubInvitations').insertOne({ ...old, id: 'second', expiresAt: '2099-01-01T00:00:00.000Z' });
+  assert.equal((await respond('second')).status, 409);
+  assert.deepEqual((await db.collection('members').findOne({ id: 'bob' })).clubIds.filter(value => value === clubId), [clubId]);
   const role = await call('alice', `/organizations/${clubId}/succession`, {
     title:'Firmware Lead', description:'Lead board bring-up and mentor the next cohort', skills:['CAN','C++']
   });
@@ -176,6 +215,10 @@ test('real clubs, invitations, roster metrics and two-party officer succession',
   assert.equal((await call('bob', `/organizations/${clubId}/succession`)).status, 404);
   assert.equal((await call('bob', `/organizations/${clubId}/invitations`, { memberId: 'outsider' })).status, 404);
   assert.equal((await call('bob', `/organizations/${clubId}/succession/${roleId}/appoint`, { memberId: 'alice' })).status, 404);
+  assert.equal((await respond(inviteId)).status, 404);
+  assert.deepEqual((await db.collection('members').findOne({ id: 'bob' })).clubIds, []);
+  await db.collection('members').updateOne({ id: 'alice' }, { $set: { clubIds: [] } });
+  assert.equal((await respond('second')).status, 404);
   await db.collection('drafts').insertOne({ id: 'request-in-revoked-club', clubId, memberId: 'alice',
     origin: 'member-request', status: 'pending', description: 'Pending work', date: '2026-11-11',
     skills: [], source: { id: 'evidence2', excerpt: 'Private' } });

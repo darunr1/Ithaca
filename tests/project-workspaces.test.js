@@ -22,6 +22,9 @@ function database() {
   const matches = (row, where) => Object.entries(where || {}).every(([key, expected]) => {
     if (key === '$or') return expected.some(query => matches(row, query));
     const value = row[key];
+    if (expected && typeof expected === 'object' && '$gt' in expected) return value > expected.$gt;
+    if (expected && typeof expected === 'object' && '$ne' in expected)
+      return Array.isArray(value) ? !value.includes(expected.$ne) : value !== expected.$ne;
     if (expected instanceof RegExp) return expected.test(String(value ?? ''));
     if (expected && typeof expected === 'object' && '$exists' in expected) return (key in row) === expected.$exists;
     return Array.isArray(value) ? value.includes(expected) : value === expected;
@@ -93,7 +96,7 @@ function database() {
       get ready() { return ready; },
       async commitTransaction() {
         await ready;
-        for (const name of ['clubProjects', 'projectMilestones', 'projectTasks', 'projectUpdates', 'projectAuditLogs']) {
+        for (const name of ['clubs', 'clubInvitations', 'members', 'userProfiles', 'clubProjects', 'projectMilestones', 'projectTasks', 'projectUpdates', 'projectAuditLogs']) {
           if (this.rows.has(name)) rows.set(name, this.rows.get(name));
         }
         clear(this);
@@ -485,4 +488,20 @@ test('project and detail pagination has stable non-overlapping pages and full to
   assert.equal((await call('alice',base+'?limit=0')).status,400);
   assert.equal((await call('alice',path+'?taskOffset=-1')).status,400);
   assert.equal((await call('outsider',path+'?taskLimit=1')).status,404);
+});
+
+test('membership failure rolls back invitation claim and concurrent retries grant access once', async t => {
+  const { db, call } = await server(t);
+  const post = (who, path, body) => call(who, path, { method: 'POST', body });
+  const club = (await post('alice', '/organizations', { name: 'Design team' })).data.data.club;
+  const invitation = (await post('alice', `/organizations/${club.id}/invitations`, { memberId: 'bob' })).data.data.invitation;
+  const accept = () => post('bob', `/organizations/invitations/${invitation.id}/respond`, { action: 'accept' });
+  db.failNextWrite('userProfiles', 'updateOne', change => change.$addToSet?.clubIds === club.id);
+  assert.equal((await accept()).status, 500);
+  assert.equal((await db.collection('clubInvitations').findOne({ id: invitation.id })).status, 'pending');
+  assert.deepEqual((await db.collection('members').findOne({ id: 'bob' })).clubIds, []);
+  const replies = await Promise.all([accept(), accept()]);
+  assert.deepEqual(replies.map(r => r.status), [200, 200]);
+  assert.deepEqual((await db.collection('members').findOne({ id: 'bob' })).clubIds, [club.id]);
+  assert.deepEqual((await db.collection('userProfiles').findOne({ internalMemberId: 'bob' })).clubIds, [club.id]);
 });
