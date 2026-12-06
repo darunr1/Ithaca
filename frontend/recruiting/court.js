@@ -1,9 +1,10 @@
+import { loadClub } from '../shared/active-club.js';
 import { api } from '../shared/api.js';
 import { e } from '../shared/ui.js';
 import { discoveryForm, bindDiscovery } from './discovery.js';
 import { sampleCourtPage } from '../shared/sample-pages.js';
 
-const state = { mode: 'clubs', clubId: '', universityId: '', preview: null, sampleClubId: 'sample-ithaca', sampleUniversityId: 'sample-utd' };
+
 function scoreRows(rows, metric, who) {
   if (!rows.length) return '<div class="module-empty-state"><strong>No ranked activity yet</strong><p>Only members and clubs that both opt in appear here.</p></div>';
   return `<div class="court-ranking-list">${rows.map((item, index) => `<article class="court-ranking-row ${index < 3 ? 'court-top-three' : ''}">
@@ -11,16 +12,16 @@ function scoreRows(rows, metric, who) {
     <div class="court-ranking-score"><strong>${e(item[metric] ?? 0)}</strong><small>${metric === 'contributions' ? 'Approved contributions' : 'Activity points'}</small></div>
   </article>`).join('')}</div>`;
 }
-export async function renderCourt(input = {}) {
-  if (input && typeof input === 'object') Object.assign(state, Object.fromEntries(Object.entries(input).filter(([key]) => ['mode', 'clubId', 'universityId'].includes(key))));
-  const [{ data: clubs }, { data: universities }, { data: leaderboard }, { data: me }] = await Promise.all([
-    api('/clubs'), api('/universities'), api('/leaderboard'), api('/auth/me')
+export async function renderCourt(input = {}, context) {
+  const { club, scope } = context ?? await loadClub();
+  const state = scope.court ??= { mode: 'clubs', universityId: '', preview: null, sampleClubId: 'sample-ithaca', sampleUniversityId: 'sample-utd' };
+  if (input && typeof input === 'object') Object.assign(state, Object.fromEntries(Object.entries(input).filter(([key]) => ['mode', 'universityId', 'preview', 'sampleClubId', 'sampleUniversityId'].includes(key))));
+  const [{ data: universities }, { data: leaderboard }, { data: me }] = await Promise.all([
+    api('/universities'), api('/leaderboard'), api('/auth/me')
   ]);
-  if (!state.clubId || !clubs.some(c => c.id === state.clubId)) state.clubId = clubs[0]?.id || '';
-  const meUniversity = me.profile?.universityId || clubs[0]?.universityId || universities[0]?.universityId || '';
+  const meUniversity = me.profile?.universityId || club?.universityId || universities[0]?.universityId || '';
   if (!state.universityId) state.universityId = universities.find(u => u.universityId === meUniversity)?.universityId || meUniversity || '';
   const visibleSchool = universities.find(u => u.universityId === state.universityId);
-  const club = clubs.find(c => c.id === state.clubId);
   const [clubRanks, schoolRanks] = await Promise.all([
     club ? api(`/court/clubs/${encodeURIComponent(club.id)}/rankings`).then(r => r.data) : Promise.resolve(null),
     state.universityId ? api(`/universities/${encodeURIComponent(state.universityId)}/leaderboard`).then(r => r.data).catch(() => null) : Promise.resolve(null)
@@ -48,7 +49,6 @@ export async function renderCourt(input = {}) {
     <div class="court-ranking-shell">
       <div class="court-ranking-header"><div><span class="module-panel-kicker">${e(selected.toUpperCase())} / LEADERBOARD</span><h2>${e(title)}</h2><p>${rows.length} ranked contributors · ${state.mode === 'clubs' ? 'Contributions + attendance' : 'Approved contributions only'}</p></div>
         <div class="court-filters">
-          ${state.mode === 'clubs' && clubs.length > 1 ? `<label for="court-club">Club</label><select id="court-club">${clubs.map(c => `<option value="${e(c.id)}" ${state.clubId === c.id ? 'selected' : ''}>${e(c.name)}</option>`).join('')}</select>` : ''}
           ${state.mode === 'university' ? `<label for="court-university">University</label><select id="court-university"><option value="${e(meUniversity)}">${e(me.profile?.universityName || 'My university')}</option>${universities.filter(u => u.universityId !== meUniversity).map(u => `<option value="${e(u.universityId)}" ${state.universityId === u.universityId ? 'selected' : ''}>${e(u.name)}</option>`).join('')}</select>` : ''}
         </div>
       </div>
@@ -73,5 +73,4 @@ export function bindCourt(root, rerender) {
   }
   root.querySelectorAll('[data-court-mode]').forEach(button => button.addEventListener('click', () => rerender({ mode: button.dataset.courtMode })));
   root.querySelector('#court-university')?.addEventListener('change', event => rerender({ universityId: event.target.value }));
-  root.querySelector('#court-club')?.addEventListener('change', event => rerender({ clubId: event.target.value }));
 }

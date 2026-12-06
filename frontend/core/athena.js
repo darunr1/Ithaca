@@ -1,10 +1,10 @@
+import { loadClub } from '../shared/active-club.js';
 import { api, apiJson, apiUpload } from '../shared/api.js';
 import { e, heading, notice } from '../shared/ui.js';
 
 // Keep the user-facing product name Athena while matching the existing backend API slug.
 // The active project is the user's actual club, never the fictional demo club.
-let activeClubId = null;
-const projectPath = () => `/projects/${encodeURIComponent(activeClubId)}/athene`;
+const archive = club => `/projects/${encodeURIComponent(club.id)}/athene`;
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 const ANALYSIS_MODES = [
   { id: 'snapshot', icon: '◈', name: 'Project intelligence brief', detail: 'Summarize real progress, decisions, test evidence and documented open work.' },
@@ -13,11 +13,11 @@ const ANALYSIS_MODES = [
   { id: 'handoff', icon: '⇢', name: 'Engineer handoff', detail: 'Produce a cited onboarding brief for the next engineer or club officer.' }
 ];
 
-async function renderAthena() {
-  const [{ data: clubs }, { data: me }] = await Promise.all([api('/clubs'), api('/auth/me')]);
-  if (!clubs.length) return '<div class="module-empty">Create or join an engineering club before using Athena’s document archive.</div>';
-  if (!activeClubId || !clubs.some(club => club.id === activeClubId)) activeClubId = clubs[0].id;
-  const club = clubs.find(item => item.id === activeClubId);
+async function renderAthena(_input, context) {
+  const { club } = context ?? await loadClub();
+  const { data: me } = await api('/auth/me');
+  if (!club) return '<div class="module-empty">Create or join an engineering club before using Athena’s document archive.</div>';
+  const projectPath = () => archive(club);
   const canUpload = !me.profile || club.officerIds.includes(me.profile.internalMemberId);
   let session;
   try {
@@ -41,7 +41,7 @@ async function renderAthena() {
   const reportRows = reports.map(report => `<article class="athena-report"><details><summary><div><strong>${e(report.title || report.mode)}</strong><small>${e((report.createdAt || '').slice(0, 16).replace('T', ' '))} UTC · ${e(report.status || 'open')} · ${e(report.retrieval?.documents ?? '?')} source documents</small></div><span>View evidence</span></summary><div class="athena-report-content">${answerHtml(report)}${canUpload ? `<form class="athena-report-review" data-athena-review="${e(report.id)}"><label>Officer review decision<select name="status"><option value="reviewed">Reviewed</option><option value="needs_followup">Needs follow-up</option></select></label><label>Review note (optional)<textarea name="note" maxlength="500" rows="2" placeholder="Record the next action or review outcome"></textarea></label><button type="submit">Save review</button><p role="status"></p></form>` : ''}</div></details></article>`).join('');
   const rows = documents.map(doc => `<li class="athena-document"><div><strong>${e(doc.filename)}</strong><small>${e(doc.status)}${doc.error ? ` · ${e(doc.error.message)}` : ''}</small></div>${doc.retryable ? `<button type="button" class="secondary" data-athena-retry="${e(doc.id)}">Retry</button>` : ''}</li>`).join('') || '<li class="empty">No project documents uploaded yet.</li>';
   return `<div class="module-page module-athena"><header class="module-hero"><div><span class="module-kicker">ATHENA / GEMINI + ATLAS VECTOR SEARCH</span><h1>Your project knowledge, accessible.</h1><p>Upload engineering documentation and ask evidence-grounded questions. Athena retrieves relevant passages and cites them — without inventing contributions.</p></div><div class="module-hero-symbol" aria-hidden="true">✧</div></header>
-    <div class="module-context"><label for="athena-club">Active club</label><select id="athena-club">${clubs.map(item => `<option value="${e(item.id)}" ${item.id === activeClubId ? 'selected' : ''}>${e(item.name)}</option>`).join('')}</select><span>${canUpload ? 'Officer: document upload enabled' : 'Member: read and ask questions'}</span></div>
+    <div class="module-context"><span>${canUpload ? 'Officer: document upload enabled' : 'Member: read and ask questions'}</span></div>
     ${documentsError ? `<div class="notice" role="alert">Documents could not load: ${e(documentsError)}</div>` : ''}
     ${canUpload ? '<div class="athena-setup-actions"><button type="button" class="module-setup-button" id="athena-initialize">Initialize Atlas Vector Search</button><button type="button" class="module-setup-button" id="athena-diagnostics">Test Gemini embeddings + Atlas</button></div><p id="athena-initialize-status" class="module-muted" role="status"></p>' : ''}
     ${session.meta.provider === 'supabase' ? '' : '<p><button id="athena-logout" type="button" class="secondary">Sign out of Athena</button></p>'}
@@ -63,7 +63,8 @@ function answerHtml(result) {
   return `${coverage}${claims || `<p class="body-copy">${e(result.answer || 'There are no supported findings yet.')}</p>`}${notices}<details class="athena-citation-list"><summary>Source references (${citations.size})</summary><div class="athena-citations">${[...citations.values()].map(formatCitation).join('') || '<p class="empty">No citations found.</p>'}</div></details>`;
 }
 
-function bindAthena() {
+function bindAthena({ club }) {
+  const projectPath = () => archive(club);
   if (typeof document === 'undefined') return renderAthena();
   document.querySelector('#athena-login-form')?.addEventListener('submit', async event => {
     event.preventDefault();
@@ -76,10 +77,6 @@ function bindAthena() {
     event.target.disabled = true;
     try { await fetch('/api/athena-session', { method: 'DELETE', credentials: 'same-origin', headers: { Accept: 'application/json' } }); }
     finally { window.dispatchEvent(new Event('hashchange')); }
-  });
-  document.querySelector('#athena-club')?.addEventListener('change', event => {
-    activeClubId = event.target.value;
-    window.dispatchEvent(new Event('hashchange'));
   });
   document.querySelector('#athena-initialize')?.addEventListener('click', async event => {
     const button = event.currentTarget, output = document.querySelector('#athena-initialize-status');

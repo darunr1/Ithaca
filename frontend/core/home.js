@@ -1,11 +1,13 @@
+import { loadClub } from '../shared/active-club.js';
 import { api } from '../shared/api.js';
 import { e } from '../shared/ui.js';
 import { sampleHomePage } from '../shared/sample-pages.js';
 
-export async function renderHome() {
-  const [{ data: clubs }, { data: me }] = await Promise.all([api('/clubs'), api('/auth/me')]);
-  if (!clubs.length) return sampleHomePage();
-  const active = clubs[0];
+export async function renderHome(_input, context) {
+  const { club } = context ?? await loadClub();
+  const { data: me } = await api('/auth/me');
+  if (!club) return sampleHomePage();
+  const active = club;
   const { data: rankings } = await api(`/clubs/${encodeURIComponent(active.id)}/rankings?range=all`);
   let stats;
   if (me.profile) {
@@ -49,7 +51,7 @@ export async function renderHome() {
     <p class="module-disclaimer">Student-managed workspace. Rankings reflect recorded activity, not engineering ability. No demo people or invented contributions.</p>
   </div>`;
 }
-export function bindHome(root) {
+export function bindHome(root, _rerender, { club }) {
   root.querySelector('#copy-club-member-id')?.addEventListener('click', async () => {
     const status = root.querySelector('#copy-club-member-status');
     const value = root.querySelector('.module-member-id strong')?.textContent;
@@ -80,8 +82,7 @@ export function bindHome(root) {
     button.disabled = true;
     status.textContent = 'Sending invitation…';
     try {
-      const clubs = (await api('/clubs')).data;
-      await api(`/organizations/${encodeURIComponent(clubs[0].id)}/invitations`, { method: 'POST', body: Object.fromEntries(new FormData(form)) });
+      await api(`/organizations/${encodeURIComponent(club.id)}/invitations`, { method: 'POST', body: Object.fromEntries(new FormData(form)) });
       status.textContent = 'Invitation sent. The student must accept it from their dashboard.';
       form.reset();
     } catch (error) { status.textContent = error.message; } finally { button.disabled = false; }

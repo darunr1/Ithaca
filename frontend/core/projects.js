@@ -1,7 +1,9 @@
+import { loadClub } from '../shared/active-club.js';
 import { api } from '../shared/api.js';
 import { e } from '../shared/ui.js';
 
-const state = { clubId: '', projectId: '', flash: '', filters: {}, projectOffset: 0, pages: {} };
+let state;
+const initialState = clubId => ({ clubId, projectId: '', flash: '', filters: {}, projectOffset: 0, pages: {} });
 const statuses = ['todo', 'in_progress', 'blocked', 'done'];
 const labels = { todo: 'To do', in_progress: 'In progress', blocked: 'Blocked', done: 'Done' };
 const enc = encodeURIComponent;
@@ -100,7 +102,7 @@ function filterForm(roster) {
     '<label class="project-lead-option"><input type="checkbox" name="mine" value="true"' + (f.mine === 'true' ? ' checked' : '') + '> My tasks (overrides assignee)</label>' +
     '<div><button type="submit">Apply filters</button> <button type="button" id="project-clear-filters" class="secondary">Clear filters</button></div></form>';
 }
-function detailPage(detail, clubs, isOfficer, roster) {
+function detailPage(detail, isOfficer, roster) {
   const { project, milestones, tasks, updates, summary, permissions, pagination } = detail;
   const canManage = permissions.canManage;
   state.actorId = permissions.actorId;
@@ -150,7 +152,7 @@ function detailPage(detail, clubs, isOfficer, roster) {
 
   return '<div class="module-page module-projects"><header class="module-hero"><div><span class="module-kicker">PROJECTS / CLUB WORKSPACE</span>' +
     '<h1>Keep every project moving.</h1><p>Track responsibilities, milestones, evidence, and decisions together.</p></div></header>' +
-    clubPicker(clubs) + flash() +
+    flash() +
     '<div class="project-top-row"><label for="project-picker">Project<select id="project-picker">' +
     state.projectList.map(item => option(item.id, item.name, item.id === project.id)).join('') + '</select></label>' + pageControls('projects', state.projectPagination) +
     '<button type="button" id="project-handoff" class="secondary">Export handoff (.md)</button></div>' +
@@ -187,10 +189,6 @@ function projectCreateForm(isOfficer) {
     '<button type="submit">Create project</button></form>';
 }
 
-function clubPicker(clubs) {
-  return clubs.length > 1 ? '<div class="module-context"><label for="projects-club-picker">Club</label><select id="projects-club-picker">' +
-    clubs.map(club => option(club.id, club.name, club.id === state.clubId)).join('') + '</select></div>' : '';
-}
 export function projectFeedbackMarkup(value = '') {
   return '<p id="project-status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1" class="project-feedback">' + e(value) + '</p>' +
     '<p id="project-error" role="alert" aria-atomic="true" tabindex="-1" class="project-error"></p>';
@@ -212,7 +210,10 @@ export async function runProjectSave(operation, { pending, success, failure }) {
   return true;
 }
 
-export async function renderProjects(input = {}) {
+export async function renderProjects(input = {}, context) {
+  const { club, scope } = context ?? await loadClub();
+  state = scope.projects ??= initialState(club?.id);
+  const current = state;
   if (input && typeof input === 'object') {
     if (typeof input.clubId === 'string') { state.clubId = input.clubId; state.projectId = ''; state.filters = {}; state.projectOffset = 0; state.pages = {}; }
     if (typeof input.projectId === 'string' && input.projectId !== state.projectId) { state.projectId = input.projectId; state.filters = {}; state.pages = {}; }
@@ -221,27 +222,27 @@ export async function renderProjects(input = {}) {
     if (input.pages) state.pages = { ...state.pages, ...input.pages };
     if (typeof input.flash === 'string') state.flash = input.flash;
   }
-  const [{ data: me }, { data: clubs }] = await Promise.all([api('/auth/me'), api('/clubs')]);
+  const { data: me } = await api('/auth/me');
+  if (current !== state) return '';
   if (!me.profile) return samplePage();
-  if (!clubs.length) return '<div class="module-page module-projects"><header class="module-hero"><div><h1>Start your club workspace.</h1><p>Create or join a club to track its projects.</p></div></header><a href="#home">Return to your workspace</a></div>';
-  if (!clubs.some(club => club.id === state.clubId)) state.clubId = clubs[0].id;
-  const club = clubs.find(item => item.id === state.clubId);
+  if (!club) return '<div class="module-page module-projects"><header class="module-hero"><div><h1>Start your club workspace.</h1><p>Create or join a club to track its projects.</p></div></header><a href="#home">Return to your workspace</a></div>';
   const isOfficer = club.officerIds.includes(me.profile.internalMemberId);
   const { data: list } = await api(path() + '?offset=' + state.projectOffset);
+  if (current !== state) return '';
   state.projectPagination = list.pagination;
   state.projectList = list.projects;
   if (!list.projects.some(project => project.id === state.projectId)) state.projectId = list.projects[0]?.id || '';
-  const picker = clubPicker(clubs);
   const createForm = projectCreateForm(isOfficer);
 
   if (!state.projectId) return '<div class="module-page module-projects"><header class="module-hero"><div><span class="module-kicker">PROJECTS</span><h1>Build together. Remember everything.</h1><p>Projects bring tasks, progress and decisions into one shared workspace.</p></div></header>' +
-    picker + flash() + '<section class="module-panel"><h2>No projects yet</h2><p>Club officers can create your first project here.</p>' +
+    flash() + '<section class="module-panel"><h2>No projects yet</h2><p>Club officers can create your first project here.</p>' +
     pageControls('projects', state.projectPagination) + createForm + '</section></div>';
 
   const [{ data: detail }, { data: roster }] = await Promise.all([
     api(projectPath() + '?' + new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(taskFilterQuery(state.filters))), ...state.pages })), api('/clubs/' + enc(state.clubId) + '/roster')
   ]);
-  return detailPage(detail, clubs, isOfficer, roster);
+  if (current !== state) return '';
+  return detailPage(detail, isOfficer, roster);
 }
 
 export function bindProjects(root, rerender) {
@@ -276,7 +277,6 @@ export function bindProjects(root, rerender) {
       }
     });
   };
-  root.querySelector('#projects-club-picker')?.addEventListener('change', event => rerender({ clubId: event.target.value }));
   root.querySelector('#project-picker')?.addEventListener('change', event => rerender({ projectId: event.target.value }));
   root.querySelectorAll('[data-page-key]').forEach(button => button.addEventListener('click', () => {
     const offset = Number(button.dataset.offset);
@@ -298,7 +298,7 @@ export function bindProjects(root, rerender) {
       const { data: response } = await api(path(), { method: 'POST', body: {
         name: data.name, description: data.description, targetDate: data.targetDate || null
       } });
-      state.projectId = response.project.id;
+      if (active()) state.projectId = response.project.id;
     }, 'Project created.');
   });
   root.querySelector('#project-leads-form')?.addEventListener('submit', event => {

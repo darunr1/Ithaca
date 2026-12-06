@@ -1,7 +1,9 @@
+import { loadClub } from '../shared/active-club.js';
 import { api, currentMemberId } from '../shared/api.js';
 import { e, heading, memberLink } from '../shared/ui.js';
 import { sampleLedgerPage } from '../shared/sample-pages.js';
-const state = { range: 'all', clubId: '', flash: null, openRequests: false, preview: null, sampleClubId: 'sample-ithaca' };
+let state;
+const initialState = () => ({ range: 'all', flash: null, openRequests: false, preview: null, sampleClubId: 'sample-ithaca' });
 const RANGES = { all: 'All time', week: 'This week' };
 const LEVELS = { low: 'Low · 30', medium: 'Medium · 60', high: 'High · 90' };
 const LEVEL_POINTS = { low: 30, medium: 60, high: 90 };
@@ -48,17 +50,18 @@ function requestPanel(club, requests) {
       <button type="submit">Submit for officer review</button>
     </form><hr><h3>Your requests</h3>${mine}</section>`;
 }
-export async function renderKleos(argument) {
+export async function renderKleos(argument, context) {
+  const { club, scope } = context ?? await loadClub();
+  state = scope.ledger ??= initialState();
+  const current = state;
   if (typeof argument === 'string') state.range = argument;
   else if (argument && typeof argument === 'object') Object.assign(state, argument);
-  const { data: clubs } = await api('/clubs');
-  if (!clubs.length) return state.preview === false
+  if (!club) return state.preview === false
     ? '<div class="module-empty">Join or create an engineering organization to begin tracking real contribution records. Use the demo preview to explore examples.</div><button type="button" data-sample-show-demo>Explore populated demo</button>'
     : sampleLedgerPage(state.sampleClubId);
   const { data: profile } = await api(`/members/${encodeURIComponent(currentMemberId())}`);
+  if (current !== state) return '';
   const me = profile.member;
-  if (!state.clubId || !clubs.some(c => c.id === state.clubId)) state.clubId = me.clubIds[0] || clubs[0].id;
-  const club = clubs.find(c => c.id === state.clubId) || clubs[0];
   const officer = club.officerIds.includes(me.id);
   const [{ data: rankings }, side, { data: auth }] = await Promise.all([
     api(`/clubs/${club.id}/rankings?range=${state.range}`),
@@ -72,6 +75,7 @@ export async function renderKleos(argument) {
     roster = { members: members.map(m => ({ ...m, contributions: 0, sessions: 0,
       officer: club.officerIds.includes(m.id), points: rankings.rows.find(row => row.memberId === m.id)?.points || 0 })) };
   }
+  if (current !== state) return '';
   // The preview is local and read-only: no sample entries are sent to Atlas.
   const realActivity = rankings.rows.length || roster.members.some(member => member.points > 0 || member.contributions > 0 || member.sessions > 0);
   const sampleMode = state.preview === true || (state.preview === null && Boolean(auth.profile) && !realActivity);
@@ -80,7 +84,7 @@ export async function renderKleos(argument) {
   const html = `<div class="module-page module-ledger">
     <header class="module-hero"><div><span class="module-kicker">KLEOS LEDGER / RECOGNITION THROUGH DEEDS</span><h1>Proof over promises.</h1><p>Document engineering work, celebrate the contributors, and record officer-reviewed evidence. Every point traces back to activity in your club.</p></div><div class="module-hero-symbol" aria-hidden="true">▤</div></header>
     ${auth.profile ? '<div class="module-live-preview-control"><span>Your actual club records are shown below.</span><button type="button" data-sample-show-demo>Explore populated demo</button></div>' : ''}
-    <div class="module-context"><label for="kleos-club">Active organization</label><select id="kleos-club">${clubs.map(c => `<option value="${e(c.id)}" ${c.id === club.id ? 'selected' : ''}>${e(c.name)}</option>`).join('')}</select><span>${officer ? 'Officer review tools available' : 'Member contribution requests available'}</span></div>
+    <div class="module-context"><span>${officer ? 'Officer review tools available' : 'Member contribution requests available'}</span></div>
     <div class="module-heading"><div><span>CLUB RECORDS / ${e(club.name.toUpperCase())}</span><h2>Member roster and statistics</h2></div><p>${roster.members.length} members · ${roster.members.reduce((sum,m)=>sum+m.contributions,0)} reviewed contributions</p></div>
     <section class="module-panel"><div class="module-panel-head"><div><span>RECORDED ACTIVITY</span><h2>All club members</h2></div><span class="module-chip">Real Atlas data</span></div>
       <div class="table-wrap"><table class="module-roster-table"><thead><tr><th>#</th><th>Member</th><th>Contributions</th><th>Sessions</th><th>Points</th></tr></thead><tbody>${memberRows}</tbody></table></div>
@@ -170,12 +174,11 @@ function bindContributionRejects(root, rerender) {
     }
   });
 }
-export function bindKleos(root, rerender) {
+export function bindKleos(root, rerender, { club }) {
   root.querySelector('[data-sample-show-live]')?.addEventListener('click', () => rerender({ preview: false }));
   root.querySelector('[data-sample-show-demo]')?.addEventListener('click', () => rerender({ preview: true }));
   root.querySelector('#sample-club-picker')?.addEventListener('change', event => rerender({ preview: true, sampleClubId: event.target.value }));
   root.querySelector('#ranking-range')?.addEventListener('change', event => rerender({ range: event.target.value }));
-  root.querySelector('#kleos-club')?.addEventListener('change', event => rerender({ clubId: event.target.value }));
   bindReviews(root, rerender);
   bindContributionRejects(root, rerender);
   const form = root.querySelector('#contribution-request');
@@ -186,8 +189,7 @@ export function bindKleos(root, rerender) {
     const body = { description: values.description, evidence: values.evidence, date: values.date, suggestedLevel: values.suggestedLevel, skills: String(values.skills || '').split(',').map(s => s.trim()).filter(Boolean) };
     button.disabled = true; status.textContent = '';
     try {
-      const { data: profile } = await api(`/members/${encodeURIComponent(currentMemberId())}`);
-      await api(`/clubs/${profile.member.clubIds[0]}/contribution-requests`, { method: 'POST', body });
+      await api(`/clubs/${encodeURIComponent(club.id)}/contribution-requests`, { method: 'POST', body });
       rerender({ flash: 'Request submitted. Your officers will see it in their review queue.' });
     } catch (error) {
       status.textContent = error.message;

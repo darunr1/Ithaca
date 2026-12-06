@@ -1,10 +1,10 @@
 import { api } from '../shared/api.js';
 import { e, initials, sourceCard } from '../shared/ui.js';
 const pad = n => String(n).padStart(2, '0');
-export async function renderMember(memberId = '') {
+export async function renderMember(memberId = '', context) {
   const { data } = await api(`/members/${encodeURIComponent(memberId)}`);
   const { member, contributions, stats } = data;
-  const primary = stats.clubs[0];
+  const primary = stats.clubs.find(item => item.clubId === context?.club?.id);
   const clubLine = stats.clubs.map(c => `${e(c.name)}${c.officer ? ' · Officer' : ''}`).join(' · ');
   const semesters = stats.semesters.map(s => `<tr><td>${e(s.label)}</td><td>${s.contributions}</td><td>${s.attendance}</td><td>${s.points}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No recorded activity yet.</td></tr>';
   const skills = stats.skills.map(s => `<span>${e(s.skill)} × ${s.count}</span>`).join('') || '<p class="empty">No skills documented by approved work yet.</p>';
