@@ -12,3 +12,7 @@ with the successor's memberId and their own outgoingOfficerId. An existing
 officer can succeed the owner. Officers may replace themselves, and only the
 owner may replace someone else. Omitting outgoingOfficerId adds an officer
 without changing ownership. The outgoing officer remains a regular member.
+
+Current officers respond to their own nomination in Bow's candidate list.
+The owner selects the ownership transfer option and confirms the loss of
+owner and officer permissions. Accepting a nomination alone changes no roles.

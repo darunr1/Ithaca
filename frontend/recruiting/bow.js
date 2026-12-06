@@ -32,7 +32,24 @@ export async function renderBow(input = {}) {
       ${(() => {
         const nomination = role.nominations?.find(n => n.memberId === candidate.memberId);
         if (!nomination) return `<button type="button" data-bow-nominate="${e(role.id)}" data-member-id="${e(candidate.memberId)}">Nominate</button>`;
-        if (nomination.status === 'accepted') return `<div class="bow-appointment"><select aria-label="Outgoing officer to replace" data-bow-outgoing><option value="">Add incoming officer</option>${role.candidates.filter(c => c.officer).map(c => `<option value="${e(c.memberId)}">Replace ${e(c.name)}</option>`).join('')}</select><button type="button" data-bow-appoint="${e(role.id)}" data-member-id="${e(candidate.memberId)}">Appoint</button></div>`;
+        const actorId = me.profile.internalMemberId;
+        if (nomination.status === 'proposed' && candidate.memberId === actorId) {
+          return `<div data-offer-role="${e(role.id)}" data-offer-club="${e(club.id)}">
+            <button type="button" data-offer-action="accept">Accept nomination</button>
+            <button type="button" data-offer-action="decline">Decline</button></div>`;
+        }
+        if (nomination.status === 'accepted') {
+          const outgoing = role.candidates.filter(c => c.officer && c.memberId !== candidate.memberId &&
+            (actorId === club.ownerId || actorId === c.memberId) &&
+            (!candidate.officer || c.memberId === club.ownerId));
+          if (candidate.officer && !outgoing.length) return '<span class="bow-nominated">Accepted</span>';
+          const options = outgoing.map(c => c.memberId === club.ownerId
+            ? `<option value="${e(c.memberId)}" data-transfer-owner>Transfer ownership to ${e(candidate.name)}</option>`
+            : `<option value="${e(c.memberId)}">Replace ${e(c.name)}</option>`);
+          return `<div class="bow-appointment"><select aria-label="Officer appointment" data-bow-outgoing>
+            ${candidate.officer ? '' : '<option value="">Add incoming officer</option>'}${options.join('')}</select>
+            <button type="button" data-bow-appoint="${e(role.id)}" data-member-id="${e(candidate.memberId)}">Appoint</button></div>`;
+        }
         return `<span class="bow-nominated">${e(nomination.status)}</span>`;
       })()}
     </div>`).join('') : '<p class="module-empty">No members in this club yet. Invite your teammates to begin.</p>'}</div>
@@ -78,8 +95,12 @@ export function bindBow(root, rerender) {
     } catch (error) { button.textContent = error.message; button.disabled = false; }
   }));
   root.querySelectorAll('[data-bow-appoint]').forEach(button => button.addEventListener('click', async () => {
-    const outgoingOfficerId = button.closest('.bow-appointment').querySelector('select').value || undefined;
-    if (!window.confirm('Appoint this candidate as an officer' + (outgoingOfficerId ? ' and replace the selected outgoing officer' : '') + '? This changes real club permissions.')) return;
+    const choice = button.closest('.bow-appointment').querySelector('select').selectedOptions[0];
+    const outgoingOfficerId = choice.value || undefined;
+    const question = choice.hasAttribute('data-transfer-owner')
+      ? `${choice.textContent}? You will lose owner and officer access and remain a regular member.`
+      : 'Appoint this candidate as an officer' + (outgoingOfficerId ? ' and replace the selected officer' : '') + '?';
+    if (!window.confirm(question)) return;
     button.disabled = true;
     try {
       await api(`/organizations/${encodeURIComponent(state.clubId)}/succession/${encodeURIComponent(button.dataset.bowAppoint)}/appoint`,
