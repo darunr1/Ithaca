@@ -10,7 +10,7 @@ export const clubs = [
   { id: 'club-electric', universityId: 'uni-aster', name: 'Aster Electric Racing', organization: 'SAE', category: 'Battery systems & mobility', project: 'Helios EV · battery pack', officerIds: ['member-nora', 'member-kai'] },
   { id: 'club-robotics', universityId: 'uni-aster', name: 'Aster Robotics', organization: 'IEEE', category: 'Autonomy & sensing', project: 'Talos · autonomous rover', officerIds: ['member-eli'] },
   { id: 'club-meridian-space', universityId: 'uni-meridian', name: 'Meridian Space Systems', organization: 'AIAA', category: 'Propulsion & ground systems', project: 'Kestrel · hybrid sounding rocket', officerIds: ['member-tomas', 'member-ada'] }
-];
+].map(club => ({ ...club, visibility: { recruiterDiscovery: true, courtRankings: true } }));
 export const members = [
   { id: 'member-iris', name: 'Iris Vale', major: 'Electrical Engineering', year: 4, clubIds: ['club-rocketry'], visibleToCompanies: true, openToNewClubs: false, skills: ['Avionics', 'PCB design'] },
   { id: 'member-leo', name: 'Leo Marin', major: 'Computer Engineering', year: 3, clubIds: ['club-rocketry'], visibleToCompanies: true, openToNewClubs: true, skills: ['C firmware', 'CAN', 'Hardware validation'] },
@@ -21,7 +21,7 @@ export const members = [
   { id: 'member-tomas', name: 'Tomas Kerr', major: 'Aerospace Engineering', year: 4, universityId: 'uni-meridian', clubIds: ['club-meridian-space'], visibleToCompanies: true, openToNewClubs: false, skills: ['Thermal analysis'] },
   { id: 'member-ada', name: 'Ada Quill', major: 'Mechanical Engineering', year: 3, universityId: 'uni-meridian', clubIds: ['club-meridian-space'], visibleToCompanies: true, openToNewClubs: true, skills: ['Propulsion testing', 'Documentation'] },
   { id: 'member-juno', name: 'Juno Park', major: 'Computer Science', year: 2, universityId: 'uni-meridian', clubIds: ['club-meridian-space'], visibleToCompanies: false, openToNewClubs: true, skills: ['Ground station software'] }
-].map(m => ({ universityId: 'uni-aster', ...m }));
+].map(m => ({ universityId: 'uni-aster', courtOptIn: true, ...m }));
 const dates = ['2026-10-24', '2026-10-31', '2026-11-07', '2026-11-14'];
 export const sessions = dates.map((date, i) => ({ id: `session-${i + 1}`, clubId: 'club-rocketry', date, week: weekStart(date), title: ['Sensor bench tests', 'Avionics integration', 'Flight computer validation', 'Launch readiness review'][i], takenBy: 'member-iris' }));
 export const attendance = sessions.flatMap(s => ['member-iris', 'member-leo', 'member-sana'].map(memberId => ({ id: `attendance-${s.id}-${memberId}`, sessionId: s.id, clubId: s.clubId, memberId, date: s.date, week: s.week, points: 10, recordedBy: 'member-iris' })));

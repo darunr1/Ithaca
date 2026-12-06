@@ -17,6 +17,25 @@ export function readRoutes({ repository, workspace, send, config, db }) {
     if (actor.supabaseUserId && actor.supabaseUserId !== req.authProfile.authProviderUserId) throw httpError(401, 'UNAUTHENTICATED', 'Sign in to continue.');
     return actor;
   };
+  if (live) {
+    router.get('/me/discovery', async (req, res) => {
+      const actor = await liveMember(req);
+      send(res, { visibleToCompanies: actor.visibleToCompanies === true, courtOptIn: actor.courtOptIn === true });
+    });
+    router.put('/me/discovery', async (req, res) => {
+      const actor = await liveMember(req);
+      const settings = z.object({ visibleToCompanies: z.boolean(), courtOptIn: z.boolean() }).strict().parse(req.body);
+      const result = await db.collection('members').updateOne({ id: actor.id, universityId: actor.universityId },
+        { $set: settings });
+      if (!result.matchedCount) throw httpError(409, 'MEMBER_CHANGED', 'Refresh your profile and retry.');
+      send(res, settings);
+    });
+  }
+  router.get('/court/clubs/:id/rankings', async (req, res) => {
+    const clubId = id.parse(req.params.id);
+    await clubAccess(req, clubId);
+    send(res, await workspace.courtRankings(clubId));
+  });
   router.get('/recruiter/discovery-options', async (req, res) => send(res, await discoveryOptions()));
   router.get('/clubs', async (req, res) => { const clubs = await repository.list('clubs'); if (!live) return send(res, clubs); const actor = await liveMember(req); send(res, clubs.filter(club => actor.clubIds?.includes(club.id) && actor.universityId === club.universityId)); });
   router.get('/clubs/:id/roster', async (req, res) => { const clubId = id.parse(req.params.id); await clubAccess(req, clubId); send(res, await workspace.roster(clubId, { limited: live })); });
