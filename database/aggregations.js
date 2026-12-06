@@ -13,14 +13,30 @@ export function leaderboardPipeline(clubId, start = '0000-01-01', end = '9999-12
     { $sort: { points: -1, memberId: 1 } }
   ];
 }
+// Apply consent to each contribution before counting, sorting or grouping.
+// A mixed public/private history must not change even an anonymous total.
+function courtConsent() {
+  return [
+    { $lookup: { from: 'members', localField: 'memberId', foreignField: 'id', as: 'member' } },
+    { $unwind: '$member' },
+    { $lookup: { from: 'clubs', localField: 'clubId', foreignField: 'id', as: 'club' } },
+    { $unwind: '$club' },
+    { $match: { $expr: { $and: [
+      { $eq: ['$member.courtOptIn', true] },
+      { $eq: ['$club.visibility.courtRankings', true] },
+      { $eq: ['$club.universityId', '$universityId'] },
+      { $eq: ['$member.universityId', '$universityId'] },
+      { $in: ['$clubId', { $ifNull: ['$member.clubIds', []] }] }
+    ] } } }
+  ];
+}
 // Most approved contributions per member across every club at one university.
 export function universityContributorsPipeline(universityId) {
   return [
     { $match: { universityId, status: 'approved' } },
-    { $group: { _id: '$memberId', contributions: { $sum: 1 }, points: { $sum: '$points' }, clubIds: { $addToSet: '$clubId' } } },
-    { $lookup: { from: 'members', localField: '_id', foreignField: 'id', as: 'member' } },
-    { $unwind: '$member' },
-    { $project: { _id: 0, memberId: '$_id', name: '$member.name', contributions: 1, points: 1, clubIds: 1 } },
+    ...courtConsent(),
+    { $group: { _id: '$memberId', name: { $first: '$member.name' }, contributions: { $sum: 1 }, points: { $sum: '$points' }, clubIds: { $addToSet: '$clubId' } } },
+    { $project: { _id: 0, memberId: '$_id', name: 1, contributions: 1, points: 1, clubIds: 1 } },
     { $sort: { contributions: -1, points: -1, memberId: 1 } }
   ];
 }
@@ -28,8 +44,7 @@ export function universityContributorsPipeline(universityId) {
 export function filteredContributorsPipeline({ universityId, clubIds, major } = {}) {
   return [
     { $match: { status: 'approved', ...(universityId ? { universityId } : {}), ...(clubIds ? { clubId: { $in: clubIds } } : {}) } },
-    { $lookup: { from: 'members', localField: 'memberId', foreignField: 'id', as: 'member' } },
-    { $unwind: '$member' },
+    ...courtConsent(),
     ...(major ? [{ $match: { 'member.major': major } }] : []),
     { $group: { _id: '$memberId', name: { $first: '$member.name' }, major: { $first: '$member.major' }, universityId: { $first: '$member.universityId' }, contributions: { $sum: 1 }, points: { $sum: '$points' }, clubIds: { $addToSet: '$clubId' } } },
     { $project: { _id: 0, memberId: '$_id', name: 1, major: 1, universityId: 1, contributions: 1, points: 1, clubIds: 1 } },
@@ -40,6 +55,7 @@ export function filteredContributorsPipeline({ universityId, clubIds, major } = 
 export function universityTotalsPipeline() {
   return [
     { $match: { status: 'approved' } },
+    ...courtConsent(),
     { $group: { _id: '$universityId', contributions: { $sum: 1 }, points: { $sum: '$points' }, members: { $addToSet: '$memberId' }, clubs: { $addToSet: '$clubId' } } },
     { $lookup: { from: 'universities', localField: '_id', foreignField: 'id', as: 'university' } },
     { $unwind: '$university' },

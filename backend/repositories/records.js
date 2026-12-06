@@ -6,6 +6,13 @@ function withRanks(rows, same) {
   return rows.map((row, i) => { if (i === 0 || !same(rows[i - 1], row)) rank = i + 1; return { ...row, rank }; });
 }
 const byCount = (a, b) => b.contributions - a.contributions || b.points - a.points;
+function demoCourtEntry(entry) {
+  const club = fixtures.clubs.find(c => c.id === entry.clubId);
+  const member = fixtures.members.find(m => m.id === entry.memberId);
+  return club?.visibility?.courtRankings === true && member?.courtOptIn === true &&
+    member.clubIds.includes(entry.clubId) && club.universityId === entry.universityId &&
+    member.universityId === entry.universityId;
+}
 export function createRepository(db) {
   async function list(collection, filter = {}) {
     if (db) return db.collection(collection).find(filter, { projection: { _id: 0 } }).toArray();
@@ -47,6 +54,7 @@ export function createRepository(db) {
       else {
         const totals = new Map();
         for (const c of await list('contributions', { universityId, status: 'approved' })) {
+          if (!demoCourtEntry(c)) continue;
           const row = totals.get(c.memberId) || { memberId: c.memberId, name: fixtures.members.find(m => m.id === c.memberId).name, contributions: 0, points: 0, clubIds: [] };
           row.contributions += 1; row.points += c.points;
           if (!row.clubIds.includes(c.clubId)) row.clubIds.push(c.clubId);
@@ -61,7 +69,7 @@ export function createRepository(db) {
       if (db) rows = await db.collection('contributions').aggregate(filteredContributorsPipeline({ universityId, clubIds, major })).toArray();
       else {
         const totals = new Map();
-        const approved = (await list('contributions', { status: 'approved', ...(universityId ? { universityId } : {}) })).filter(c => !clubIds || clubIds.includes(c.clubId));
+        const approved = (await list('contributions', { status: 'approved', ...(universityId ? { universityId } : {}) })).filter(demoCourtEntry).filter(c => !clubIds || clubIds.includes(c.clubId));
         for (const c of approved) {
           const member = fixtures.members.find(m => m.id === c.memberId);
           if (!member || (major && member.major !== major)) continue;
@@ -78,7 +86,7 @@ export function createRepository(db) {
       let rows;
       if (db) rows = await db.collection('contributions').aggregate(universityTotalsPipeline()).toArray();
       else {
-        const approved = await list('contributions', { status: 'approved' });
+        const approved = (await list('contributions', { status: 'approved' })).filter(demoCourtEntry);
         rows = fixtures.universities.map(u => {
           const mine = approved.filter(c => c.universityId === u.id);
           return { universityId: u.id, name: u.name, contributions: mine.length, points: mine.reduce((s, c) => s + c.points, 0), contributors: new Set(mine.map(c => c.memberId)).size, clubs: new Set(mine.map(c => c.clubId)).size };

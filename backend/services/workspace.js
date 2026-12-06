@@ -179,6 +179,19 @@ export function createWorkspace(repository, colleges = null, catalog = null) {
       if (!colleges) return [];
       return colleges.search(query, { registered: await repository.list('universities') });
     },
+    async courtRankings(clubId) {
+      const club = await requireRecord('clubs', clubId);
+      if (club.visibility?.courtRankings !== true) return { rows: [] };
+      const members = await repository.list('members', { clubIds: clubId, courtOptIn: true });
+      const allowed = new Set(members.filter(m => m.courtOptIn === true && m.universityId === club.universityId &&
+        m.clubIds.includes(clubId)).map(m => m.id));
+      const rows = (await repository.rankings(clubId, '0000-01-01')).filter(row => allowed.has(row.memberId));
+      let rank = 0;
+      return { rows: rows.map((row, index) => {
+        if (!index || rows[index - 1].points !== row.points) rank = index + 1;
+        return { ...row, rank };
+      }) };
+    },
     async universityLeaderboard(universityId) {
       const university = await repository.one('universities', universityId);
       if (!university) {
@@ -230,17 +243,23 @@ export function createWorkspace(repository, colleges = null, catalog = null) {
       const profiles = [];
       for (const member of members) {
         if (memberId && member.id !== memberId) continue;
-        if (clubId && !member.clubIds.includes(clubId)) continue;
+        if (member.visibleToCompanies !== true) continue;
         if (!matches(member.name, name) || !matches(member.major, major)) continue;
         if (year && member.year !== year) continue;
         const memberUniversity = universities.find(u => u.id === member.universityId);
-        const memberClubs = clubs.filter(c => member.clubIds.includes(c.id));
+        const memberClubs = clubs.filter(c => c.visibility?.recruiterDiscovery === true &&
+          c.universityId === member.universityId && member.clubIds?.includes(c.id));
+        const clubIds = memberClubs.map(c => c.id);
+        if (!clubIds.length || (clubId && !clubIds.includes(clubId))) continue;
         if (!matches(memberUniversity?.name, university)) continue;
         if (!matches(memberUniversity?.state, state)) continue;
         if (club && !memberClubs.some(c => matches(c.name, club))) continue;
-        const contributions = await repository.history(member.id);
+        const contributions = (await repository.history(member.id))
+          .filter(c => c.status === 'approved' && c.universityId === member.universityId && clubIds.includes(c.clubId))
+          .map(({ clubId, date, description, skills, points }) => ({ clubId, date, description, skills, points }));
         if (skill && !contributions.some(c => c.skills.some(s => matches(s, skill)))) continue;
-        profiles.push({ member: publicMember(member), university: memberUniversity ? { id: memberUniversity.id, name: memberUniversity.name, state: memberUniversity.state ?? null } : null, clubs: memberClubs.map(({ id, name }) => ({ id, name })), contributions });
+        const skills = [...new Set(contributions.flatMap(c => c.skills))];
+        profiles.push({ member: { ...publicMember(member), clubIds, skills }, university: memberUniversity ? { id: memberUniversity.id, name: memberUniversity.name, state: memberUniversity.state ?? null } : null, clubs: memberClubs.map(({ id, name }) => ({ id, name })), contributions });
       }
       return profiles;
     }
