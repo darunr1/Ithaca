@@ -27,8 +27,11 @@ export const definitions = {
     clubId: string, projectId: string, actorId: string, action: string, entityId: string, createdAt: string
   }),
   universities: schema(['name', 'timezone', 'semesterStart'], { name: string, state: string, timezone: string, semesterStart: string }),
-  clubs: schema(['name', 'universityId', 'officerIds'], { name: string, universityId: string, officerIds: strings }),
-  members: schema(['name', 'universityId', 'clubIds', 'visibleToCompanies', 'openToNewClubs'], { name: string, email: string, supabaseUserId: string, universityId: string, major: string, graduationYear: { bsonType: ['int', 'long'] }, universityName: string, classification: { enum: ['freshman', 'sophomore', 'junior', 'senior', 'graduate'] }, year: { bsonType: ['int', 'long'] }, clubIds: strings, visibleToCompanies: boolean, openToNewClubs: boolean, skills: strings, createdAt: string, updatedAt: string }),
+  clubs: schema(['name', 'universityId', 'officerIds'], { name: string, universityId: string, officerIds: strings,
+    visibility: { bsonType: 'object', additionalProperties: false,
+      required: ['recruiterDiscovery', 'courtRankings'], properties: { recruiterDiscovery: boolean, courtRankings: boolean } }
+  }),
+  members: schema(['name', 'universityId', 'clubIds', 'visibleToCompanies', 'openToNewClubs'], { name: string, email: string, supabaseUserId: string, universityId: string, major: string, graduationYear: { bsonType: ['int', 'long'] }, universityName: string, classification: { enum: ['freshman', 'sophomore', 'junior', 'senior', 'graduate'] }, year: { bsonType: ['int', 'long'] }, clubIds: strings, visibleToCompanies: boolean, courtOptIn: boolean, openToNewClubs: boolean, skills: strings, createdAt: string, updatedAt: string }),
   userProfiles: schema(['internalMemberId', 'authProvider', 'authProviderUserId', 'name', 'email', 'clubIds', 'role', 'visibleToCompanies', 'openToNewClubs', 'onboarded', 'createdAt', 'updatedAt'], {
     internalMemberId: string, authProvider: { enum: ['supabase'] }, authProviderUserId: string, name: string, email: string,
     universityId: { bsonType: ['string', 'null'] }, universityName: { bsonType: ['string', 'null'] }, classification: { enum: ['freshman', 'sophomore', 'junior', 'senior', 'graduate', null] }, major: { bsonType: ['string', 'null'] }, graduationYear: { bsonType: ['int', 'long', 'null'] },

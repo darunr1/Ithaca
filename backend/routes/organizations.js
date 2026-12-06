@@ -6,6 +6,7 @@ import { requireVerifiedMemberId } from '../auth/identity.js';
 import { requireClubMember, requireOfficer } from '../services/authorization.js';
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+const visibilityInput = z.object({ recruiterDiscovery: z.boolean(), courtRankings: z.boolean() }).strict();
 const createClubInput = z.object({
   name: z.string().trim().min(3).max(100),
   description: z.string().trim().max(500).default('')
@@ -37,6 +38,7 @@ export function organizationRoutes({ db, send }) {
     const club = {
       id: `club-${randomUUID()}`, name: input.name, project: input.description,
       universityId: university.id, officerIds: [actor.id], ownerId: actor.id,
+      visibility: { recruiterDiscovery: false, courtRankings: false },
       verified: false, category: 'Student organization', createdAt: now
     };
     await db.collection('clubs').insertOne(club);
@@ -46,6 +48,29 @@ export function organizationRoutes({ db, send }) {
     ]);
     res.status(201);
     send(res, { club, isOfficer: true });
+  });
+
+  router.get('/:clubId/visibility', async (req, res) => {
+    const { club } = await requireClubMember(req, db, id.parse(req.params.clubId));
+    send(res, {
+      recruiterDiscovery: club.visibility?.recruiterDiscovery === true,
+      courtRankings: club.visibility?.courtRankings === true
+    });
+  });
+
+  router.put('/:clubId/visibility', async (req, res) => {
+    const clubId = id.parse(req.params.clubId);
+    const { club, actor } = await requireClubMember(req, db, clubId);
+    const owner = club.ownerId === actor.id;
+    if (!owner && !club.officerIds?.includes(actor.id))
+      throw httpError(403, 'OFFICER_REQUIRED', 'Only club officers or the owner may change visibility.');
+    const visibility = visibilityInput.parse(req.body);
+    const result = await db.collection('clubs').updateOne(
+      { id: clubId, universityId: actor.universityId, ...(owner ? { ownerId: actor.id } : { officerIds: actor.id }) },
+      { $set: { visibility } }
+    );
+    if (result.matchedCount === 0) throw httpError(409, 'CLUB_CHANGED', 'Club permissions changed. Refresh and retry.');
+    send(res, visibility);
   });
 
   router.get('/invitations', async (req, res) => {
