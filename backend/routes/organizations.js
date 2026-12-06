@@ -25,6 +25,14 @@ const createRoleInput = z.object({
   skills: z.array(z.string().trim().min(2).max(60)).max(12).default([])
 }).strict();
 
+const clubChanged = () => httpError(409, 'CLUB_CHANGED', 'Club permissions changed. Refresh and retry.');
+async function managementAccess(req, db, clubId, session) {
+  const access = await requireClubMember(req, db, clubId, session);
+  if (!access.club.officerIds.includes(access.actor.id))
+    throw httpError(403, 'OFFICER_REQUIRED', 'Only club officers may manage membership.');
+  return access;
+}
+
 export function organizationRoutes({ db, send }) {
   const router = Router();
   const memberFor = req => db.collection('members').findOne({ id: requireVerifiedMemberId(req) });
@@ -206,6 +214,41 @@ export function organizationRoutes({ db, send }) {
     send(res, { club: { id: club.id, name: club.name }, members: rows, caveat: 'Activity totals reflect approved records and attendance, not engineering ability.' });
   });
 
+  router.delete('/:clubId/members/:memberId', async (req, res) => {
+    const clubId = id.parse(req.params.clubId);
+    const memberId = id.parse(req.params.memberId);
+    await withProjectTransaction(db, async session => {
+      const { actor, club } = await managementAccess(req, db, clubId, session);
+      const target = { id: memberId, clubIds: clubId, universityId: club.universityId };
+      if (!await db.collection('members').findOne(target, { session }))
+        throw httpError(404, 'NOT_FOUND', 'Club member unavailable.');
+      if (memberId === club.ownerId || memberId === actor.id)
+        throw httpError(409, 'TRANSFER_REQUIRED', 'Transfer leadership before leaving or removing the owner.');
+      if (club.officerIds.includes(memberId) && actor.id !== club.ownerId)
+        throw httpError(403, 'OWNER_REQUIRED', 'Only the owner may remove another officer.');
+
+      // Write the club even for ordinary removals so concurrent appointments must retry.
+      const changed = await db.collection('clubs').updateOne(
+        { id: clubId, universityId: club.universityId, ownerId: { $ne: memberId } },
+        { $pull: { officerIds: memberId }, $set: { membershipRevision: randomUUID() } }, { session }
+      );
+      if (!changed.modifiedCount) throw clubChanged();
+      const pull = { $pull: { clubIds: clubId } };
+      const removed = await db.collection('members').updateOne(target, pull, { session });
+      if (!removed.modifiedCount) throw clubChanged();
+      await db.collection('userProfiles').updateOne({ internalMemberId: memberId }, pull, { session });
+      await db.collection('clubProjects').updateMany({ clubId, leadIds: memberId }, { $pull: { leadIds: memberId } }, { session });
+      await db.collection('successionRoles').updateMany({ clubId, 'nominations.memberId': memberId },
+        { $pull: { nominations: { memberId } } }, { session });
+      const revokedAt = new Date().toISOString();
+      for (const field of ['invitedMemberId', 'invitedBy']) {
+        await db.collection('clubInvitations').updateMany({ clubId, [field]: memberId, status: 'pending' },
+          { $set: { status: 'declined', revokedAt } }, { session });
+      }
+    });
+    send(res, { clubId, removedMemberId: memberId });
+  });
+
   router.get('/:clubId/succession', async (req, res) => {
     const clubId = id.parse(req.params.clubId);
     const { club } = await officer(req, clubId);
@@ -284,40 +327,37 @@ export function organizationRoutes({ db, send }) {
   });
   router.post('/:clubId/succession/:roleId/appoint', async (req, res) => {
     const clubId = id.parse(req.params.clubId), roleId = id.parse(req.params.roleId);
-    const { actor, club } = await officer(req, clubId);
     const input = z.object({ memberId: id, outgoingOfficerId: id.optional() }).strict().parse(req.body);
-    const candidate = await db.collection('members').findOne({ id: input.memberId, clubIds: clubId });
-    const role = await db.collection('successionRoles').findOne({ id: roleId, clubId });
-    if (!candidate || !role || candidate.universityId !== club.universityId)
-      throw httpError(404, 'NOT_FOUND', 'Role or candidate not available.');
-    if (!role.nominations?.some(n => n.memberId === candidate.id && n.status === 'accepted'))
-      throw httpError(409, 'ACCEPTANCE_REQUIRED', 'The nominated student must accept before appointment.');
-    if (input.outgoingOfficerId && !club.officerIds.includes(input.outgoingOfficerId))
-      throw httpError(400, 'OUTGOING_OFFICER_INVALID', 'Outgoing officer must belong to this club.');
-    if (input.outgoingOfficerId === club.ownerId && actor.id !== club.ownerId)
-      throw httpError(403, 'OWNER_CONSENT_REQUIRED', 'Only the owner can transfer ownership of a self-managed club.');
-    if (input.outgoingOfficerId === candidate.id)
-      throw httpError(400, 'SAME_OFFICER', 'Choose a different outgoing officer.');
-    if (club.officerIds.includes(candidate.id))
-      throw httpError(409, 'ALREADY_OFFICER', 'The candidate is already a club officer.');
-    // Single-document atomic update: appoint the accepted successor, optionally replacing a
-    // specific outgoing officer. An existing owner can transfer ownership explicitly.
-    const officerIds = input.outgoingOfficerId
-      ? { $setUnion: [{ $setDifference: ['$officerIds', [input.outgoingOfficerId]] }, [candidate.id]] }
-      : { $setUnion: ['$officerIds', [candidate.id]] };
-    const update = { officerIds };
-    if (input.outgoingOfficerId === club.ownerId) update.ownerId = candidate.id;
-    const changed = await db.collection('clubs').updateOne(
-      { id: clubId, officerIds: actor.id, universityId: actor.universityId,
-        ...(input.outgoingOfficerId === club.ownerId ? { ownerId: club.ownerId } : {}) }, [{ $set: update }]
-    );
-    if (!changed.modifiedCount) throw httpError(409, 'CLUB_CHANGED', 'Club permissions changed before appointment; refresh and retry.');
-    await db.collection('successionRoles').updateOne(
-      { id: roleId, clubId, nominations: { $elemMatch: { memberId: candidate.id, status: 'accepted' } } },
-      { $set: { 'nominations.$.status': 'appointed', 'nominations.$.appointedAt': new Date().toISOString(),
-        'nominations.$.appointedBy': actor.id } }
-    );
-    send(res, { appointedMemberId: candidate.id, outgoingOfficerId: input.outgoingOfficerId || null });
+    const { memberId, outgoingOfficerId: outgoing } = input;
+    await withProjectTransaction(db, async session => {
+      const { actor, club } = await managementAccess(req, db, clubId, session);
+      const candidate = await db.collection('members').findOne({
+        id: memberId, clubIds: clubId, universityId: club.universityId
+      }, { session });
+      const role = await db.collection('successionRoles').findOne({ id: roleId, clubId }, { session });
+      if (!candidate || !role) throw httpError(404, 'NOT_FOUND', 'Role or candidate not available.');
+      if (outgoing && !club.officerIds.includes(outgoing))
+        throw httpError(400, 'OUTGOING_OFFICER_INVALID', 'Choose a current officer.');
+      if (outgoing === memberId) throw httpError(400, 'SAME_OFFICER', 'Choose a different outgoing officer.');
+      if (outgoing && actor.id !== outgoing && actor.id !== club.ownerId)
+        throw httpError(403, 'OWNER_CONSENT_REQUIRED', 'Only the owner or the outgoing officer can authorize replacement.');
+      const transfer = Boolean(outgoing && outgoing === club.ownerId);
+      if (!transfer && club.officerIds.includes(memberId))
+        throw httpError(409, 'ALREADY_OFFICER', 'The candidate is already an officer.');
+      const claimed = await db.collection('successionRoles').updateOne(
+        { id: roleId, clubId, nominations: { $elemMatch: { memberId, status: 'accepted' } } },
+        { $set: { 'nominations.$.status': 'appointed', 'nominations.$.appointedAt': new Date().toISOString(),
+          'nominations.$.appointedBy': actor.id } }, { session }
+      );
+      if (!claimed.modifiedCount) throw httpError(409, 'ACCEPTANCE_REQUIRED', 'A current, accepted nomination is required.');
+      const officerIds = [...new Set([...club.officerIds.filter(value => value !== outgoing), memberId])];
+      const changed = await db.collection('clubs').updateOne(
+        { id: clubId, universityId: club.universityId, officerIds: actor.id },
+        { $set: { officerIds, ...(transfer ? { ownerId: memberId } : {}) } }, { session }
+      );
+      if (!changed.modifiedCount) throw clubChanged();
+    });
+    send(res, { appointedMemberId: memberId, outgoingOfficerId: outgoing || null });
   });
   return router;
 }
