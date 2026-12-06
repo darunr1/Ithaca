@@ -44,7 +44,7 @@ export const definitions = {
   clubInvitations: schema(['clubId', 'universityId', 'invitedMemberId', 'invitedBy', 'status', 'createdAt'], {
     clubId: string, clubName: string, universityId: string, invitedMemberId: string,
     invitedBy: string, status: { enum: ['pending', 'accepted', 'declined'] },
-    createdAt: string, respondedAt: string
+    createdAt: string, expiresAt: string, revokedAt: string, respondedAt: string
   }),
   successionRoles: schema(['clubId', 'title', 'description', 'skills', 'nominations', 'createdBy', 'createdAt'], {
     clubId: string, title: string, description: string, skills: strings,

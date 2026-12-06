@@ -1,9 +1,17 @@
 import { Router } from 'express';
+import { withProjectTransaction } from '../services/transactions.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { httpError } from '../services/workspace.js';
 import { requireVerifiedMemberId } from '../auth/identity.js';
 import { requireClubMember, requireOfficer } from '../services/authorization.js';
+
+const INVITE_LIFETIME = 7 * 24 * 60 * 60 * 1000;
+const pending = (now = new Date().toISOString()) => ({
+  status: 'pending', expiresAt: { $gt: now }, revokedAt: { $exists: false }
+});
+const unavailable = () => httpError(404, 'INVITATION_NOT_FOUND', 'Invitation unavailable.');
+const alreadyMember = () => httpError(409, 'ALREADY_MEMBER', 'This student is already a member.');
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const visibilityInput = z.object({ recruiterDiscovery: z.boolean(), courtRankings: z.boolean() }).strict();
@@ -74,66 +82,102 @@ export function organizationRoutes({ db, send }) {
   });
 
   router.get('/invitations', async (req, res) => {
+    const actor = await memberFor(req);
+    if (!actor) throw unavailable();
     send(res, await db.collection('clubInvitations').find(
-      { invitedMemberId: req.memberId, status: 'pending' },
+      { invitedMemberId: actor.id, universityId: actor.universityId, ...pending() },
       { projection: { _id: 0 } }
     ).sort({ createdAt: -1 }).limit(30).toArray());
   });
+
   router.post('/invitations/:inviteId/respond', async (req, res) => {
     const inviteId = id.parse(req.params.inviteId);
-    const action = z.object({ action: z.enum(['accept', 'decline']) }).strict().parse(req.body).action;
-    const invitation = await db.collection('clubInvitations').findOne({
-      id: inviteId, invitedMemberId: req.memberId, status: 'pending'
+    const { action } = z.object({ action: z.enum(['accept', 'decline']) }).strict().parse(req.body);
+    const memberId = requireVerifiedMemberId(req);
+    const response = await withProjectTransaction(db, async session => {
+      const invitations = db.collection('clubInvitations');
+      const key = { id: inviteId, invitedMemberId: memberId };
+      const invite = await invitations.findOne(key, { session });
+      if (!invite || invite.revokedAt) throw unavailable();
+      const actor = await db.collection('members').findOne({ id: memberId }, { session });
+      const club = await db.collection('clubs').findOne({ id: invite.clubId, universityId: invite.universityId }, { session });
+      if (!actor || !club || actor.universityId !== club.universityId ||
+          (actor.supabaseUserId && actor.supabaseUserId !== memberId)) throw unavailable();
+      const joined = actor.clubIds?.includes(club.id);
+      if (action === 'accept' && invite.status === 'accepted' && joined)
+        return { status: 'accepted', clubId: club.id };
+      if (invite.status !== 'pending') throw unavailable();
+      if (action === 'accept') {
+        if (joined) throw alreadyMember();
+        const inviter = await db.collection('members').findOne({
+          id: invite.invitedBy, universityId: club.universityId, clubIds: club.id
+        }, { session });
+        if (!inviter || !club.officerIds.includes(inviter.id)) throw unavailable();
+      }
+      const status = action === 'accept' ? 'accepted' : 'declined';
+      const now = new Date().toISOString();
+      const claimed = await invitations.updateOne(
+        { ...key, ...pending(now) }, { $set: { status, respondedAt: now } }, { session }
+      );
+      if (!claimed.modifiedCount) throw httpError(410, 'INVITATION_EXPIRED', 'Request a new invitation.');
+      if (action === 'accept') {
+        const added = await db.collection('members').updateOne(
+          { id: memberId, universityId: club.universityId, clubIds: { $ne: club.id } },
+          { $addToSet: { clubIds: club.id } }, { session }
+        );
+        if (!added.modifiedCount) throw alreadyMember();
+        await db.collection('userProfiles').updateOne(
+          { internalMemberId: memberId }, { $addToSet: { clubIds: club.id } }, { session }
+        );
+      }
+      return { status, clubId: club.id };
     });
-    if (!invitation) throw httpError(404, 'INVITATION_NOT_FOUND', 'Invitation not found or already handled.');
-    const actor = await memberFor(req);
-    const club = await db.collection('clubs').findOne({ id: invitation.clubId });
-    if (!actor || !club || club.universityId !== invitation.universityId || actor.universityId !== club.universityId)
-      throw httpError(404, 'INVITATION_NOT_FOUND', 'Invitation is no longer available.');
-    if (action === 'accept' && actor.clubIds?.includes(club.id)) throw httpError(409, 'ALREADY_MEMBER', 'You already belong to this club.');
-    const result = await db.collection('clubInvitations').updateOne(
-      { id: inviteId, invitedMemberId: req.memberId, status: 'pending' },
-      { $set: { status: action === 'accept' ? 'accepted' : 'declined', respondedAt: new Date().toISOString() } }
-    );
-    if (!result.modifiedCount) throw httpError(409, 'INVITATION_ALREADY_HANDLED', 'This invitation was handled in another session.');
-    if (action === 'accept') {
-      await Promise.all([
-        db.collection('members').updateOne({ id: actor.id }, { $addToSet: { clubIds: invitation.clubId } }),
-        db.collection('userProfiles').updateOne({ internalMemberId: actor.id }, { $addToSet: { clubIds: invitation.clubId } })
-      ]);
-    }
-    send(res, { status: action === 'accept' ? 'accepted' : 'declined', clubId: invitation.clubId });
+    send(res, response);
   });
+
   router.get('/:clubId/invitations', async (req, res) => {
     const clubId = id.parse(req.params.clubId);
-    await officer(req, clubId);
+    const { club } = await officer(req, clubId);
     const invites = await db.collection('clubInvitations').find(
-      { clubId, status: 'pending' }, { projection: { _id: 0 } }
+      { clubId, universityId: club.universityId, ...pending() }, { projection: { _id: 0 } }
     ).sort({ createdAt: -1 }).limit(30).toArray();
-    const invitations = await Promise.all(invites.map(async ({ id, invitedMemberId, createdAt, status }) => {
-      const target = await db.collection('members').findOne({ id: invitedMemberId });
-      return { id, invitedMemberId, name: target?.name || 'Student', createdAt, status };
+    const invitations = await Promise.all(invites.map(async ({ id, invitedMemberId, createdAt, expiresAt, status }) => {
+      const target = await db.collection('members').findOne({ id: invitedMemberId, universityId: club.universityId });
+      return { id, invitedMemberId, name: target?.name || 'Student', createdAt, expiresAt, status };
     }));
     send(res, { invitations });
   });
 
   router.post('/:clubId/invitations', async (req, res) => {
     const clubId = id.parse(req.params.clubId);
-    const { club, actor } = await officer(req, clubId);
     const { memberId } = z.object({ memberId: id }).strict().parse(req.body);
-    if (memberId === actor.id) throw httpError(400, 'INVITE_SELF', 'You are already a club officer.');
-    const target = await db.collection('members').findOne({ id: memberId });
-    if (!target || target.universityId !== club.universityId) throw httpError(404, 'MEMBER_NOT_FOUND', 'No eligible student with this member ID at your university.');
-    if (target.clubIds?.includes(clubId)) throw httpError(409, 'ALREADY_MEMBER', 'The student is already in your club.');
-    const existing = await db.collection('clubInvitations').findOne({ clubId, invitedMemberId: memberId, status: 'pending' });
-    if (existing) return send(res, { invitation: { ...existing, _id: undefined } });
-    const invite = {
-      id: `invite-${randomUUID()}`, clubId, clubName: club.name,
-      universityId: club.universityId, invitedMemberId: memberId,
-      invitedBy: actor.id, status: 'pending', createdAt: new Date().toISOString()
-    };
-    await db.collection('clubInvitations').insertOne(invite);
-    res.status(201); send(res, { invitation: invite });
+    const result = await withProjectTransaction(db, async session => {
+      const { club, actor } = await requireClubMember(req, db, clubId, session);
+      if (!club.officerIds.includes(actor.id)) throw httpError(403, 'OFFICER_REQUIRED', 'Only officers can invite members.');
+      if (memberId === actor.id) throw httpError(400, 'INVITE_SELF', 'You are already a club officer.');
+      const target = await db.collection('members').findOne({ id: memberId, universityId: club.universityId }, { session });
+      if (!target) throw httpError(404, 'MEMBER_NOT_FOUND', 'No eligible student at your university.');
+      if (target.clubIds?.includes(clubId)) throw alreadyMember();
+      const key = { clubId, invitedMemberId: memberId, universityId: club.universityId };
+      const existing = await db.collection('clubInvitations').findOne({ ...key, ...pending() }, { session });
+      if (existing && club.officerIds.includes(existing.invitedBy)) {
+        const inviter = await db.collection('members').findOne({
+          id: existing.invitedBy, universityId: club.universityId, clubIds: clubId
+        }, { session });
+        if (inviter) return { invitation: { ...existing, _id: undefined } };
+      }
+      const now = Date.now();
+      const invitation = {
+        ...key, id: `invite-${randomUUID()}`, clubName: club.name, invitedBy: actor.id, status: 'pending',
+        createdAt: new Date(now).toISOString(), expiresAt: new Date(now + INVITE_LIFETIME).toISOString()
+      };
+      // Concurrent senders contend on one record, then retry against the winning invitation.
+      await db.collection('clubs').updateOne({ id: clubId }, { $set: { invitationRevision: invitation.id } }, { session });
+      await db.collection('clubInvitations').insertOne({ ...invitation }, { session });
+      return { invitation, created: true };
+    });
+    if (result.created) res.status(201);
+    send(res, { invitation: result.invitation });
   });
 
   router.get('/:clubId/roster-stats', async (req, res) => {
