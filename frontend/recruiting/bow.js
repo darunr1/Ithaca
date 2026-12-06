@@ -1,20 +1,19 @@
+import { loadClub } from '../shared/active-club.js';
 import { api } from '../shared/api.js';
 import { e } from '../shared/ui.js';
 import { sampleBowPage } from '../shared/sample-pages.js';
 
-const state = { clubId: '', flash: '', preview: null };
-export async function renderBow(input = {}) {
-  if (input?.clubId) state.clubId = input.clubId;
+export async function renderBow(input = {}, context) {
+  const { club, scope } = context ?? await loadClub();
+  const state = scope.bow ??= { flash: '', preview: null };
   if (typeof input?.preview === 'boolean') state.preview = input.preview;
   if (state.preview === true) return sampleBowPage();
   if (input?.flash) state.flash = input.flash;
-  const [{ data: clubs }, { data: me }] = await Promise.all([api('/clubs'), api('/auth/me')]);
-  if (!state.clubId || !clubs.some(c => c.id === state.clubId)) state.clubId = clubs[0]?.id || '';
-  const club = clubs.find(c => c.id === state.clubId);
+  const { data: me } = await api('/auth/me');
   if (!club) return state.preview === false ? '<div class="module-empty">Start or join a club before managing real leadership succession.</div><button type="button" data-bow-show-demo>Explore sample candidates</button>' : sampleBowPage();
   const isOfficer = Boolean(me.profile && club.officerIds.includes(me.profile.internalMemberId));
   if (!isOfficer) {
-    const offers = await api('/organizations/succession-offers').then(r => r.data).catch(() => []);
+    const offers = await api('/organizations/succession-offers').then(r => r.data.filter(offer => offer.clubId === club.id)).catch(() => []);
     return `<div class="module-page module-bow"><header class="module-hero"><div><span class="module-kicker">BOW / LEADERSHIP CONTINUITY</span><h1>Passing the torch is deliberate.</h1><p>Officer succession plans are managed by current officers. You may accept or decline any nomination addressed to you.</p></div></header>
       <section class="module-panel"><div class="module-panel-head"><div><span>YOUR CLUB</span><h2>Leadership nominations</h2></div></div>
         ${offers.length ? offers.map(o => `<article class="bow-offer" data-offer-role="${e(o.roleId)}" data-offer-club="${e(o.clubId)}"><strong>${e(o.title)}</strong><p>${e(o.description)}</p><div><button data-offer-action="accept" type="button">Accept nomination</button><button data-offer-action="decline" type="button">Decline</button></div></article>`).join('') : '<p class="module-empty">There are no pending nominations for your account.</p>'}
@@ -65,7 +64,7 @@ export async function renderBow(input = {}) {
     <p class="module-disclaimer">${e(succession.caveat)}</p>
   </div>`;
 }
-export function bindBow(root, rerender) {
+export function bindBow(root, rerender, { club }) {
   root.querySelector('[data-bow-show-demo]')?.addEventListener('click', () => rerender({ preview: true }));
   root.querySelector('[data-sample-show-live]')?.addEventListener('click', () => rerender({ preview: false }));
   root.querySelectorAll('[data-offer-action]').forEach(button => button.addEventListener('click', async () => {
@@ -82,7 +81,7 @@ export function bindBow(root, rerender) {
     if (!window.confirm('Appoint this candidate as an officer' + (outgoingOfficerId ? ' and replace the selected outgoing officer' : '') + '? This changes real club permissions.')) return;
     button.disabled = true;
     try {
-      await api(`/organizations/${encodeURIComponent(state.clubId)}/succession/${encodeURIComponent(button.dataset.bowAppoint)}/appoint`,
+      await api(`/organizations/${encodeURIComponent(club.id)}/succession/${encodeURIComponent(button.dataset.bowAppoint)}/appoint`,
         { method: 'POST', body: { memberId: button.dataset.memberId, ...(outgoingOfficerId ? { outgoingOfficerId } : {}) } });
       rerender({ flash: 'Officer appointment completed. Permissions are updated for the next request.' });
     } catch (error) { button.textContent = error.message; button.disabled = false; }
@@ -96,7 +95,7 @@ export function bindBow(root, rerender) {
     try {
       const values = Object.fromEntries(new FormData(form));
       const skills = String(values.skills || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 12);
-      await api(`/organizations/${encodeURIComponent(state.clubId)}/succession`, { method: 'POST', body: { title: values.title, description: values.description, skills } });
+      await api(`/organizations/${encodeURIComponent(club.id)}/succession`, { method: 'POST', body: { title: values.title, description: values.description, skills } });
       rerender({ flash: 'Succession role created. Review candidate evidence before making nominations.' });
     } catch (error) { status.textContent = error.message; submit.disabled = false; }
   });
@@ -105,7 +104,7 @@ export function bindBow(root, rerender) {
     if (!window.confirm('Propose this member as a successor? This does not assign an officer role.')) return;
     button.disabled = true;
     try {
-      await api(`/organizations/${encodeURIComponent(state.clubId)}/succession/${encodeURIComponent(roleId)}/nominate`, { method: 'POST', body: { memberId } });
+      await api(`/organizations/${encodeURIComponent(club.id)}/succession/${encodeURIComponent(roleId)}/nominate`, { method: 'POST', body: { memberId } });
       rerender({ flash: 'Candidate nominated. No officer privileges have changed.' });
     } catch (error) { button.textContent = error.message; button.disabled = false; }
   }));
