@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createApp } from '../backend/app.js';
 import { readConfig } from '../backend/config.js';
 
+import { registerTransactionClient } from '../backend/services/transactions.js';
+
 function createDatabase() {
   const collections = new Map();
   const read = (record, path) => path.split('.').reduce((v, k) => Array.isArray(v) ? v.map(x => x?.[k]) : v?.[k], record);
@@ -28,6 +30,9 @@ function createDatabase() {
         };
       },
       async insertOne(value) { items.push(value); return { insertedId: value.id }; },
+      async updateMany(filter, changes) {
+        for (const item of items.filter(row => matches(row, filter))) await this.updateOne({ id: item.id }, changes);
+      },
       async updateOne(filter, changes, options = {}) {
         let item = items.find(x => matches(x, filter));
         if (!item && options.upsert) {
@@ -55,6 +60,9 @@ function createDatabase() {
             item[key] ??= [];
             if (!item[key].includes(value)) item[key].push(value);
           }
+          for (const [key, value] of Object.entries(changes.$pull || {})) {
+            item[key] = item[key].filter(entry => typeof value === 'object' ? !matches(entry, value) : entry !== value);
+          }
           for (const [key, value] of Object.entries(changes.$push || {})) {
             item[key] ??= []; item[key].push(value);
           }
@@ -77,10 +85,26 @@ function createDatabase() {
       authProviderUserId: member.id, ...member, role: 'member', onboarded: true
     });
   }
-  return {
+  const db = {
     collections, collection,
     async command() { return { ok: 1 }; }
   };
+  // Snapshot rollback for sequential HTTP tests. Driver retry behavior is tested separately.
+  registerTransactionClient(db, { startSession() {
+    let snapshot;
+    return {
+      startTransaction() { snapshot = structuredClone(collections); },
+      inTransaction() { return Boolean(snapshot); },
+      async commitTransaction() { snapshot = null; },
+      async abortTransaction() {
+        collections.clear();
+        for (const [key, items] of snapshot) collections.set(key, items);
+        snapshot = null;
+      },
+      async endSession() {}
+    };
+  } });
+  return db;
 }
 
 test('real clubs, invitations, roster metrics and two-party officer succession', async t => {
@@ -171,6 +195,33 @@ test('real clubs, invitations, roster metrics and two-party officer succession',
     status: 'pending', description: 'Foreign request', date: '2026-11-11', skills: [], source: { id: 'evidence', excerpt: 'Private' }
   });
   assert.equal((await call('alice', '/contribution-requests/request-in-other-club/review', { action: 'approve', level: 'low' })).status, 404);
+  const remove = (who, target) => call(who, `/organizations/${clubId}/members/${target}`, {}, 'DELETE');
+  assert.equal((await remove('alice', 'alice')).status, 409);
+  assert.equal((await remove('bob', 'alice')).status, 409);
+  assert.equal((await remove('outsider', 'bob')).status, 404);
+  assert.equal((await remove('alice', 'outsider')).status, 404);
+  const transferRole = (await call('alice', `/organizations/${clubId}/succession`, {
+    title: 'Club owner', description: 'Oversee student operations'
+  })).data.data.role;
+  const transfer = `/organizations/${clubId}/succession/${transferRole.id}`;
+  const handoff = { memberId: 'bob', outgoingOfficerId: 'alice' };
+  assert.equal((await call('alice', transfer + '/nominate', { memberId: 'bob' })).status, 200);
+  assert.equal((await call('alice', transfer + '/appoint', handoff)).status, 409);
+  assert.equal((await call('bob', transfer + '/respond', { action: 'accept' })).status, 200);
+  assert.equal((await call('bob', transfer + '/appoint', handoff)).status, 403);
+  assert.equal((await call('alice', transfer + '/appoint', handoff)).status, 200);
+  const updated = await db.collection('clubs').findOne({ id: clubId });
+  assert.equal(updated.ownerId, 'bob');
+  assert.deepEqual(updated.officerIds, ['bob']);
+  assert.equal((await remove('alice', 'bob')).status, 403);
+  await db.collection('clubProjects').insertOne({ id: 'p', clubId, leadIds: ['alice'] });
+  await db.collection('clubInvitations').insertOne({ id: 'i', clubId, invitedMemberId: 'alice', status: 'pending' });
+  assert.equal((await remove('bob', 'alice')).status, 200);
+  assert.equal((await remove('bob', 'alice')).status, 404);
+  assert.equal((await call('alice', `/organizations/${clubId}/roster-stats`)).status, 404);
+  assert.equal((await db.collection('userProfiles').findOne({ internalMemberId: 'alice' })).clubIds.includes(clubId), false);
+  assert.deepEqual((await db.collection('clubProjects').findOne({ id: 'p' })).leadIds, []);
+  assert.ok((await db.collection('clubInvitations').findOne({ id: 'i' })).revokedAt);
   // A stale officerIds entry cannot grant privilege after the member loses membership.
   await db.collection('members').updateOne({ id: 'bob' }, { $set: { clubIds: [] } });
   assert.equal((await call('bob', `/organizations/${clubId}/succession`)).status, 404);
